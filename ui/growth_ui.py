@@ -1,5 +1,7 @@
 """ui/growth_ui.py — 🏆 What's working (insights → recommendations) and 🤝 Find collaborators."""
 
+import re
+
 import pandas as pd
 import streamlit as st
 
@@ -106,3 +108,78 @@ def collab_tab():
                 key=f"disc_dm_{who}")
     b.caption("When they say yes: add them under **🤝 Collaborators** on the post — Instagram sends the "
               "invite when it goes live.")
+
+
+def _gallery(posts: list[dict], key: str, cols_n: int = 5) -> None:
+    cols = st.columns(cols_n)
+    for i, x in enumerate(posts):
+        with cols[i % cols_n]:
+            t = x.get("thumb") or ""
+            if t and ".mp4" not in t.split("?")[0]:
+                try:
+                    st.image(t, width="stretch")
+                except Exception:
+                    pass
+            who = f"@{x['user']} · " if x.get("user") else ""
+            lift = f" · **{x['x_median']}× their usual**" if x.get("x_median") else ""
+            st.caption(f"{who}{x['format']} · ❤️ {x.get('likes') or 0} · 💬 {x.get('comments') or 0}{lift}  \n"
+                       f"_{x.get('first_line', '')[:70]}_  \n[open ↗]({x['permalink']})")
+
+
+def inspire_tab():
+    from src import ig_inspire as ins
+    from src import ig_discover as disc
+    st.caption("Learn from other photographers & creators: what *outperforms their own usual* "
+               "(fair across big and small accounts). Public likes/comments only.")
+    cur = ins.peers()
+    txt = st.text_area("Accounts to learn from (Business/Creator accounts, one per line or comma separated)",
+                       "\n".join("@" + p for p in cur), height=110, key="insp_peers",
+                       placeholder="@photographer_one\n@street_creator\n@portrait_studio")
+    c1, c2, c3 = st.columns(3)
+    if c1.button("💾 Save list", key="insp_save", width="stretch"):
+        ins.set_peers(re.split(r"[,\s]+", txt)); st.rerun()
+    ph = [p["username"] for p in disc.people() if "Photographer" in p.get("roles", "")][:15]
+    if ph and c2.button(f"➕ Add {len(ph)} photographers from the finder", key="insp_addf", width="stretch"):
+        ins.set_peers(cur + ph); st.session_state.pop("insp_peers", None); st.rerun()
+    if c3.button("🔭 Analyse what works for them", type="primary", key="insp_go", width="stretch",
+                 disabled=not cur):
+        with st.spinner(f"Reading {len(cur)} accounts…"):
+            try:
+                ins.analyse()
+            except Exception as e:
+                st.error(str(e))
+    a = ins.analysis()
+    if a.get("accounts"):
+        st.caption(f"Updated {a['updated']}")
+        p = a.get("patterns", {})
+        if p.get("notes"):
+            st.markdown("#### Patterns across their best posts")
+            for n in p["notes"]:
+                st.markdown(f"- {n}")
+        if p.get("hook_words"):
+            st.markdown("**Words that keep showing up in their best openings:** " + ", ".join(p["hook_words"]))
+        st.dataframe(pd.DataFrame([{"account": "@" + x["username"], "followers": x.get("followers"),
+                                    "posts/week": x.get("per_week"), "usual eng. %": x.get("median_er"),
+                                    "reels": (x.get("mix") or {}).get("Reel"),
+                                    "carousels": (x.get("mix") or {}).get("Carousel"),
+                                    "photos": (x.get("mix") or {}).get("Photo"),
+                                    "note": x.get("error", "")} for x in a["accounts"]]),
+                     hide_index=True, width="stretch")
+        if a.get("outliers"):
+            st.markdown("#### 🔥 Their breakout posts (≥ 1.8× their usual) — open, study the hook, edit, format")
+            fmt = st.segmented_control("Format", ["All", "Reel", "Carousel", "Photo"], default="All", key="insp_f")
+            _gallery([x for x in a["outliers"] if fmt in (None, "All") or x["format"] == fmt], "insp_o")
+    st.divider()
+    st.markdown("#### 🏷 Top posts right now in a hashtag (mood board)")
+    h1, h2 = st.columns([3, 1])
+    tag = h1.text_input("Hashtag", "streetportrait", key="insp_tag", label_visibility="collapsed")
+    if h2.button("Load top posts", key="insp_tag_go", width="stretch"):
+        try:
+            ins.hashtag_top(tag.strip("# "))
+        except Exception as e:
+            st.error(f"{e} — hashtag search may need 'Instagram Public Content Access' on your Meta app.")
+    boards = ins.tag_boards()
+    if boards:
+        pick = st.selectbox("Board", list(boards), key="insp_board",
+                            format_func=lambda t: f"#{t} · {boards[t]['updated']}")
+        _gallery(sorted(boards[pick]["posts"], key=lambda x: -(x.get("likes") or 0)), "insp_t")
