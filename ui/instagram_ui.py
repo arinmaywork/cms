@@ -429,8 +429,15 @@ def _posts_hub():
         if not posts:
             st.info("No archive yet — click Sync.")
             return
-        t1, t2, t3, t4, t5 = st.tabs(["📈 Consistency", "🖼 Recent posts", "⚠️ Missing originals",
-                                      "🗂 Archive file", "🎬 Reel insights"])
+        t0, tc, t1, t2, t3, t4, t5 = st.tabs(["🏆 What's working", "🤝 Find collaborators", "📈 Consistency",
+                                              "🖼 Recent posts", "⚠️ Missing originals", "🗂 Archive file",
+                                              "🎬 Reel insights"])
+        with t0:
+            from ui.growth_ui import working_tab
+            working_tab()
+        with tc:
+            from ui.growth_ui import collab_tab
+            collab_tab()
         with t5:
             _insights_tab()
         with t1:

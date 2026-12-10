@@ -114,6 +114,7 @@ def _services_loop(stop: threading.Event) -> None:
     from src.youtube_batch import ensure_worker
     from src.instagram_token import refresh_if_due
     last_ig = 0.0
+    last_perf = 0.0
     while not stop.is_set():
         try:
             ensure_worker()
@@ -129,6 +130,14 @@ def _services_loop(stop: threading.Event) -> None:
                 ia.sync()
         except Exception as e:
             print(f"  [supervisor] archive sync failed: {e}")
+        try:                                     # daily "what's working" refresh
+            from src import ig_performance as perf
+            last_perf = max(last_perf, perf.CACHE.stat().st_mtime if perf.CACHE.exists() else 0)
+            if time.time() - last_perf > 86400:
+                last_perf = time.time()          # once a day, even if it fails
+                perf.refresh()
+        except Exception as e:
+            print(f"  [supervisor] performance refresh failed: {e}")
         if time.time() - last_ig > 1800:
             last_ig = time.time()
             try:
