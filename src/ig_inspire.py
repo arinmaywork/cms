@@ -142,3 +142,75 @@ def analysis() -> dict:
 
 def tag_boards() -> dict:
     return _db().get("tags", {})
+
+
+def _cell(x) -> str:
+    return str(x if x not in (None, "") else "—").replace("|", "/").replace("\n", " ")
+
+
+def export_md() -> Path:
+    """One markdown brief (no secrets) to upload to Claude for content strategy."""
+    from src import ig_performance as perf
+    a, boards, me = analysis(), tag_boards(), perf.load()
+    L = [f"# Content strategy brief · @capture.adatta · exported {time.strftime('%Y-%m-%d %H:%M')}", "",
+         "## Ask", "You are my Instagram content strategist. I'm a Fujifilm portrait & street photographer in "
+         "Bengaluru (edits in Capture One). Using the data below:",
+         "1. Tell me what works for comparable creators that I'm NOT doing (formats, hooks, caption style, "
+         "series, cadence, collabs).",
+         "2. Compare with my own results and name my 3 biggest gaps.",
+         "3. Give me a 4-week content plan (format, idea, hook line, caption opening, day/time) I can shoot "
+         "from my existing style.",
+         "4. Write 10 hook lines and 5 reel concepts adapted from the breakout posts (inspired, not copied).",
+         "Numbers: 'x usual' = that post's engagement ÷ the account's own median (fair across account sizes). "
+         "eng % = (likes + 3×comments) ÷ followers. Other accounts' views/reach aren't public.", ""]
+    s = (me.get("summary") or {})
+    if me.get("rows"):
+        L += ["## My account (insights)", f"Updated {me.get('updated')} · {len(me['rows'])} posts · median reach "
+              f"{s.get('median_reach')}", ""]
+        for k, lbl in (("by_format", "format"), ("by_hook", "caption opening"), ("by_slot", "time"),
+                       ("by_weekday", "weekday"), ("by_tags", "hashtags")):
+            if s.get(k):
+                L.append(f"- Median reach by {lbl}: " + "; ".join(f"{g} {v} ({n})" for g, v, n in s[k]))
+        L += ["", "| date | format | opening | views | reach | likes | comments | saves | shares | eng % |",
+              "|---|---|---|---|---|---|---|---|---|---|"]
+        for r in me["rows"][:40]:
+            L.append("| " + " | ".join(_cell(r.get(c)) for c in ("date", "format", "first_line", "views", "reach",
+                                                                  "likes", "comments", "saves", "shares", "er")) + " |")
+        L.append("")
+    if a.get("accounts"):
+        L += ["## Comparable creators", f"Analysed {a.get('updated')}", "",
+              "| account | followers | posts/week | usual eng % | reels | carousels | photos |",
+              "|---|---|---|---|---|---|---|"]
+        for x in a["accounts"]:
+            if not x.get("error"):
+                m = x.get("mix") or {}
+                L.append(f"| @{x['username']} | {x['followers']} | {x['per_week']} | {x['median_er']} | "
+                         f"{m.get('Reel', 0)} | {m.get('Carousel', 0)} | {m.get('Photo', 0)} |")
+        p = a.get("patterns", {})
+        if p.get("notes"):
+            L += ["", "### Patterns across their posts"] + [f"- {n.replace('*', '')}" for n in p["notes"]]
+        for k, lbl in (("format", "format"), ("hook", "caption opening"), ("caption", "caption length"),
+                       ("hashtags", "hashtags"), ("people", "crediting people"), ("weekday", "weekday")):
+            if p.get(k):
+                L.append(f"- Lift by {lbl}: " + "; ".join(f"{g} {v}× ({n})" for g, v, n in p[k]))
+        if p.get("hook_words"):
+            L.append("- Frequent words in breakout openings: " + ", ".join(p["hook_words"]))
+        L += ["", "### Breakout posts (≥1.8× the account's usual)", "",
+              "| account | format | date | day | x usual | eng % | likes | comments | caption chars | hashtags | opening | link |",
+              "|---|---|---|---|---|---|---|---|---|---|---|---|"]
+        for x in a.get("outliers", []):
+            L.append("| " + " | ".join(_cell(v) for v in ("@" + x["user"], x["format"], x["date"], x["weekday"],
+                     x["x_median"], x["er"], x["likes"], x["comments"], x["caption_len"], x["hashtags"],
+                     x["first_line"], x["permalink"])) + " |")
+        L.append("")
+    for t, b in boards.items():
+        L += [f"## Top posts now in #{t} ({b['updated']})", "", "| format | likes | comments | opening | link |",
+              "|---|---|---|---|---|"]
+        for x in sorted(b["posts"], key=lambda x: -(x.get("likes") or 0))[:15]:
+            L.append("| " + " | ".join(_cell(x.get(c)) for c in ("format", "likes", "comments", "first_line",
+                                                                   "permalink")) + " |")
+        L.append("")
+    out = ROOT / "history" / "insights" / f"strategy-brief-{time.strftime('%Y-%m-%d')}.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text("\n".join(L), encoding="utf-8")
+    return out

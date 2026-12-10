@@ -131,6 +131,17 @@ def inspire_tab():
     from src import ig_discover as disc
     st.caption("Learn from other photographers & creators: what *outperforms their own usual* "
                "(fair across big and small accounts). Public likes/comments only.")
+    e1, e2 = st.columns([1, 2])
+    if e1.button("🧠 Export brief for Claude (.md)", type="primary", key="insp_md", width="stretch"):
+        st.session_state.insp_md_path = str(ins.export_md())
+    if st.session_state.get("insp_md_path"):
+        from pathlib import Path as _P
+        f = _P(st.session_state.insp_md_path)
+        if f.exists():
+            e2.download_button(f"⬇️ {f.name}", f.read_bytes(), f.name, "text/markdown", key="insp_md_dl",
+                               width="stretch")
+    st.caption("The brief bundles your results + creators' patterns + breakout posts + hashtag boards, with "
+               "the questions for Claude at the top. Analyse first (below) for the freshest data.")
     cur = ins.peers()
     txt = st.text_area("Accounts to learn from (Business/Creator accounts, one per line or comma separated)",
                        "\n".join("@" + p for p in cur), height=110, key="insp_peers",
