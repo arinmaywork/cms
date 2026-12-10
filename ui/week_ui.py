@@ -152,6 +152,11 @@ def render_week_planner():
                                             ia.ARCHIVE.stat().st_mtime).items():
                         st.warning(f"**{name}** looks already posted on {info['date']} — "
                                    f"[open]({info['permalink']})", icon="🔁")
+            if items:
+                from ui.extras_ui import post_extras
+                post_extras(day, k(f"x_{d}"), "reel" if Path(items[0]).suffix.lower() in VIDEO
+                            else "carousel" if len(items) > 1 else "image",
+                            on_change=lambda: wk.save_plan(batch, w))
             for field, lbl, hgt in (("caption", "Caption", 90), ("signature", "Signature", 60),
                                     ("footer", "Hashtags", 60)):
                 key = k(f"{field}_{d}")

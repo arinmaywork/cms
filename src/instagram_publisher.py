@@ -9,6 +9,7 @@ Progress is written to src.progress so the Streamlit UI can render
 a live step-by-step indicator while this runs in a background thread.
 """
 
+import json
 import os
 import time
 import requests
@@ -123,8 +124,9 @@ def _create_image_container(
     caption:          str | None = None,
     alt_text:         str | None = None,
     is_carousel_item: bool       = False,
+    extra:            dict | None = None,
 ) -> str:
-    params: dict[str, Any] = {"image_url": image_url, "access_token": access_token}
+    params: dict[str, Any] = {"image_url": image_url, "access_token": access_token, **(extra or {})}
     if is_carousel_item:
         params["is_carousel_item"] = "true"
     elif caption:
@@ -142,12 +144,14 @@ def _create_carousel_container(
     access_token: str,
     children:     list[str],
     caption:      str,
+    extra:        dict | None = None,
 ) -> str:
     params = {
         "media_type":   "CAROUSEL",
         "children":     ",".join(children),
         "caption":      caption,
         "access_token": access_token,
+        **(extra or {}),
     }
     data = _post(f"{GRAPH_BASE}/{ig_user_id}/media", params)
     return data["id"]
@@ -161,6 +165,60 @@ def _publish_container(ig_user_id: str, access_token: str, container_id: str) ->
     return data["id"]
 
 
+# ── Post extras: collaborators, people tags, location, trial reels, first comment ──
+def post_params(opts: dict | None, kind: str) -> dict[str, str]:
+    """opts: {"collaborators": [..≤3], "user_tags": [{"username", "x", "y"}], "location_id",
+    "trial": "MANUAL"|"SS_PERFORMANCE"|"", "first_comment"}.  kind: image|slide|carousel|reel|story"""
+    o, p = opts or {}, {}
+    tags = [t for t in o.get("user_tags") or [] if t.get("username")]
+    if tags and kind in ("image", "slide", "reel", "story"):
+        p["user_tags"] = json.dumps([{"username": t["username"].lstrip("@"),
+                                      **({"x": float(t.get("x", .5)), "y": float(t.get("y", .5))}
+                                         if kind in ("image", "slide") else {})} for t in tags])
+    cols = [c.lstrip("@") for c in o.get("collaborators") or [] if c.strip()][:3]
+    if cols and kind in ("image", "carousel", "reel"):
+        p["collaborators"] = json.dumps(cols)
+    if o.get("location_id") and kind in ("image", "carousel", "reel"):
+        p["location_id"] = str(o["location_id"])
+    if o.get("trial") and kind == "reel":
+        p["trial_params"] = json.dumps({"graduation_strategy": o["trial"]})
+    return p
+
+
+def after_publish(post_id: str, opts: dict | None, base: str, token: str) -> str:
+    """Post the first comment (never fails the publish). Returns a note for the schedule table."""
+    msg = ((opts or {}).get("first_comment") or "").strip()
+    if not msg or not post_id:
+        return ""
+    try:
+        _post(f"{base}/{post_id}/comments", {"message": msg[:2200], "access_token": token})
+        return "💬 first comment posted"
+    except Exception as e:
+        return f"⚠️ first comment failed: {str(e)[:120]}"
+
+
+def publish_story(url: str, is_video: bool, opts: dict | None = None) -> dict[str, Any]:
+    """Story (expires after 24 h). People mentions only — stickers aren't supported by the API."""
+    progress.start(NS, ["Create story container", "Instagram processes it", "Publish story"])
+    try:
+        c = _creds()
+        params: dict[str, Any] = {"media_type": "STORIES", "access_token": c["access_token"],
+                                  ("video_url" if is_video else "image_url"): url,
+                                  **post_params(opts, "story")}
+        cid = _post(f"{GRAPH_BASE}/{c['ig_user_id']}/media", params)["id"]
+        progress.update(NS, 0, "done", cid[:10])
+        _poll_until_ready(cid, c["access_token"], 1, "Processing", timeout=600, interval=5)
+        progress.update(NS, 1, "done", "Ready")
+        post_id = _publish_container(c["ig_user_id"], c["access_token"], cid)
+        progress.update(NS, 2, "done", f"Story {post_id}")
+        res = {"success": True, "post_id": post_id, "type": "story"}
+        progress.finish(NS, res)
+        return res
+    except Exception as exc:
+        progress.fail(NS, str(exc))
+        return {"success": False, "error": str(exc)}
+
+
 # ── Reels ─────────────────────────────────────────────────────────────────────
 def permalink(media_id: str) -> str:
     try:
@@ -172,7 +230,8 @@ def permalink(media_id: str) -> str:
 
 
 def publish_reel(video_url: str, caption: str, cover_url: str | None = None,
-                 share_to_feed: bool = True, music: dict | None = None) -> dict[str, Any]:
+                 share_to_feed: bool = True, music: dict | None = None,
+                 opts: dict | None = None) -> dict[str, Any]:
     """Reel: create REELS container → wait for video processing (can take minutes) → publish.
     music (Instagram library track) routes through the Facebook-Login API — see src/ig_music.py."""
     progress.start(NS, ["Create reel container", "Instagram processes the video", "Publish reel"])
@@ -192,6 +251,7 @@ def publish_reel(video_url: str, caption: str, cover_url: str | None = None,
             params["cover_url"] = cover_url
         if base != GRAPH_BASE:
             params["audio_configuration"] = ig_music.audio_config(music)
+        params.update(post_params(opts, "reel"))
         progress.update(NS, 0, "active", "Sending video URL to Instagram…")
         cid = _post(f"{base}/{c['ig_user_id']}/media", params)["id"]
         progress.update(NS, 0, "done", f"Container {cid[:10]}…")
@@ -208,7 +268,8 @@ def publish_reel(video_url: str, caption: str, cover_url: str | None = None,
         except Exception:
             link = ""
         progress.update(NS, 2, "done", link or f"Post ID: {post_id}")
-        result = {"success": True, "post_id": post_id, "permalink": link, "type": "reel"}
+        result = {"success": True, "post_id": post_id, "permalink": link, "type": "reel",
+                  "note": after_publish(post_id, opts, base, c["access_token"])}
         progress.finish(NS, result)
         return result
     except Exception as exc:
@@ -239,9 +300,10 @@ def publish_to_instagram(
     image_urls: list[str],
     caption:    str,
     alt_texts:  list[str] | None = None,
+    opts:       dict | None = None,
 ) -> dict[str, Any]:
     """
-    Upload and publish images to Instagram.
+    Upload and publish images to Instagram. opts: see post_params().
     alt_texts: list of strings matching image_urls length.
     """
     if not image_urls:
@@ -279,7 +341,8 @@ def publish_to_instagram(
             container_id = _create_image_container(
                 ig_user_id, access_token, image_urls[0],
                 caption=caption,
-                alt_text=alt_texts[0] if alt_texts else None
+                alt_text=alt_texts[0] if alt_texts else None,
+                extra=post_params(opts, "image"),
             )
             progress.update(NS, 0, "done", f"Container ID: {container_id[:12]}…")
 
@@ -293,7 +356,8 @@ def publish_to_instagram(
             post_id = _publish_container(ig_user_id, access_token, container_id)
             progress.update(NS, 2, "done", f"Post ID: {post_id}")
 
-            result = {"success": True, "post_id": post_id, "type": "single"}
+            result = {"success": True, "post_id": post_id, "type": "single",
+                      "note": after_publish(post_id, opts, GRAPH_BASE, access_token)}
             progress.finish(NS, result)
             return result
 
@@ -307,7 +371,8 @@ def publish_to_instagram(
                 cid = _create_image_container(
                     ig_user_id, access_token, url,
                     alt_text=alt,
-                    is_carousel_item=True
+                    is_carousel_item=True,
+                    extra=post_params(opts, "slide") if i == 0 else None,
                 )
             except Exception as e:
                 raise RuntimeError(f"Slide {i+1} container: {e}") from e
@@ -321,7 +386,7 @@ def publish_to_instagram(
         progress.update(NS, carousel_step, "active", "Assembling carousel…")
         try:
             carousel_id = _create_carousel_container(
-                ig_user_id, access_token, child_ids, caption
+                ig_user_id, access_token, child_ids, caption, extra=post_params(opts, "carousel")
             )
         except Exception as e:
             raise RuntimeError(f"Carousel container: {e}") from e
@@ -334,7 +399,8 @@ def publish_to_instagram(
         post_id = _publish_container(ig_user_id, access_token, carousel_id)
         progress.update(NS, pub_step, "done", f"Post ID: {post_id}")
 
-        result = {"success": True, "post_id": post_id, "type": "carousel", "items": n}
+        result = {"success": True, "post_id": post_id, "type": "carousel", "items": n,
+                  "note": after_publish(post_id, opts, GRAPH_BASE, access_token)}
         progress.finish(NS, result)
         return result
 

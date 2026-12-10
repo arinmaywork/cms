@@ -144,8 +144,8 @@ def _run_automation(project: Path, images: list[Path], notes: str, cfg: dict) ->
         progress.fail(ns, traceback.format_exc())
 
 
-def _publish_job(project: Path, urls: list[str], caption: str, alts: list[str]):
-    r = publish_to_instagram(urls, caption, alt_texts=alts)
+def _publish_job(project: Path, urls: list[str], caption: str, alts: list[str], opts: dict | None = None):
+    r = publish_to_instagram(urls, caption, alt_texts=alts, opts=opts)
     if r.get("success"):
         archive_project("instagram", project)
 
@@ -291,15 +291,21 @@ def _schedule_editor(it: dict):
         nd = t1.date_input("Date", cur.date(), key=f"igsch_ed_{iid}")
         nt = t2.time_input("Time", cur.time().replace(second=0, microsecond=0), key=f"igsch_et_{iid}", step=300)
         new_when = _dt.datetime.combine(nd, nt).replace(tzinfo=igs.tz())
-        new = {"caption": cap.strip(), "alts": alts}
+        from ui.extras_ui import post_extras
+        eo = st.session_state.setdefault(f"igsch_op_{iid}", {"opts": dict(it.get("opts") or {})})
+        if it.get("type") != "story":
+            post_extras(eo, f"igsch_x_{iid}", {"reel": "reel", "carousel": "carousel"}.get(it.get("type"), "image"))
+        new = {"caption": cap.strip(), "alts": alts, "opts": eo["opts"]}
         if it.get("type") == "reel":
             new["music"] = es.get("music")
-        old = {"caption": it["caption"].strip(), "alts": list(it.get("alts") or []), "music": it.get("music")}
+        old = {"caption": it["caption"].strip(), "alts": list(it.get("alts") or []), "music": it.get("music"),
+               "opts": dict(it.get("opts") or {})}
         dirty = any(new[k] != old[k] for k in new) or new_when != cur.replace(second=0, microsecond=0)
         b1, b2 = st.columns([1, 2])
         if b1.button("💾 Save changes", key=f"igsch_save_{iid}", type="primary", width="stretch",
                      disabled=not dirty or not cap.strip() or len(cap) > 2200):
             igs.update(iid, **new, edited=igs._utc(_dt.datetime.now(igs.tz())))
+            st.session_state.pop(f"igsch_op_{iid}", None)
             if new_when != cur.replace(second=0, microsecond=0):
                 igs.set_when(iid, new_when)
             st.rerun()
@@ -345,9 +351,10 @@ def _schedule_panel():
                      expanded=bool(live)):
         rows = live + done
         df = pd.DataFrame([{"When": igs.local_str(i["when"]), "Project": i["name"],
-                            "Type": {"reel": "🎬 reel", "carousel": "🖼 carousel"}.get(i.get("type"), "🖼 image"),
+                            "Type": {"reel": "🎬 reel" + (" · trial" if (i.get("opts") or {}).get("trial") else ""),
+                                     "carousel": "🖼 carousel", "story": "📱 story"}.get(i.get("type"), "🖼 image"),
                             "Slides": str(len(i["urls"])) if i["urls"] else "—", "Status": f"{icon[i['status']]} {i['status']}",
-                            "Note": (i.get("error") or i.get("post_id") or "")[:80]} for i in rows])
+                            "Note": (i.get("error") or " ".join(x for x in [i.get("note", ""), i.get("post_id", "")] if x))[:80]} for i in rows])
         ev = st.dataframe(df, hide_index=True, width="stretch", on_select="rerun",
                           selection_mode="multi-row", key="igsch_tbl")
         sel = [rows[r] for r in (ev.selection.rows if ev else [])]
@@ -734,7 +741,8 @@ def _reel_publish_job(project: Path, video: Path, r: dict, caption: str):
     except Exception as e:
         progress.fail("ig", f"Upload failed: {e}")
         return
-    if publish_reel(vurl, caption, curl, r.get("share_to_feed", True), music=r.get("music")).get("success"):
+    if publish_reel(vurl, caption, curl, r.get("share_to_feed", True), music=r.get("music"),
+                    opts=r.get("opts")).get("success"):
         archive_project("instagram", project)
 
 
@@ -747,7 +755,7 @@ def _reel_schedule_job(project: Path, video: Path, r: dict, caption: str, when):
         progress.update(ns, 0, "done", "Uploaded")
         igs.add(project, [], caption, [], when, extra={
             "type": "reel", "video_url": vurl, "cover_url": curl,
-            "share_to_feed": r.get("share_to_feed", True), "music": r.get("music")})
+            "share_to_feed": r.get("share_to_feed", True), "music": r.get("music"), "opts": r.get("opts")})
         progress.update(ns, 1, "done", igs.local_str(igs._utc(when)))
         progress.finish(ns, {"success": True, "scheduled": igs.local_str(igs._utc(when))})
     except Exception:
@@ -817,6 +825,8 @@ def _reel_editor(project: Path, vids: list[Path], images: list[Path]):
                                        key="igr_feed")
         from ui.music_ui import music_picker
         music_picker(r, "igr")
+        from ui.extras_ui import post_extras
+        post_extras(r, "igrx", "reel")
 
     with right:
         d["title"] = st.text_area("Caption", key=_seed("igw_title", d["title"]), height=170,
@@ -1030,6 +1040,8 @@ def render_instagram_ui():
     for p in problems:
         st.caption(f"⚠️ {p}")
     alts = [d["alts"].get(img.name, "") for img in images]
+    from ui.extras_ui import post_extras, story_box
+    opts = dict(post_extras(d, "igx", "carousel" if len(images) > 1 else "image", on_change=_save))
     with st.container(border=True):
         st.markdown("**📅 Schedule instead of posting now**")
         slot = igs.next_free_slot()
@@ -1040,7 +1052,7 @@ def render_instagram_ui():
             import datetime as _dt
             when = _dt.datetime.combine(day, tm).replace(tzinfo=igs.tz())
             save_entry("instagram", project.name, caption, urls)
-            igs.add(project, urls, caption, alts, when)
+            igs.add(project, urls, caption, alts, when, extra={"opts": opts})
             st.session_state.ig_toast = f"📅 Scheduled {project.name} for {when.strftime('%a %d %b, %H:%M')}"
             _close()
             st.rerun()
@@ -1051,6 +1063,7 @@ def render_instagram_ui():
                  disabled=bool(problems)):
         save_entry("instagram", project.name, caption, urls)
         st.session_state.ig_publishing = True
-        start_publish_thread(fn=lambda: _publish_job(project, urls, caption, alts),
+        start_publish_thread(fn=lambda: _publish_job(project, urls, caption, alts, opts),
                              platform="ig")
         st.rerun()
+    story_box(project, list(images), "igsb", opts)

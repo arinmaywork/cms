@@ -133,7 +133,7 @@ def schedule_week(batch: Path) -> dict:
                 ig_reel.frame_at(files[0], float(day.get("cover_second", 1.0)), cover)
                 extra = {"type": "reel", "video_url": upload_video(files[0], proj.name),
                          "cover_url": upload_image(cover, proj.name) if cover.exists() else None,
-                         "share_to_feed": True, "music": day.get("music")}
+                         "share_to_feed": True, "music": day.get("music"), "opts": day.get("opts")}
                 sid = igs.add(proj, [], caption, [], when, extra=extra)
             else:
                 progress.update(NS, n, "active", "Framing + uploading…")
@@ -142,7 +142,7 @@ def schedule_week(batch: Path) -> dict:
                 urls = upload_multiple(framed, proj.name)
                 alts = [day.get("alts", {}).get(nm, "")[:1000] for nm in day["items"]]
                 sid = igs.add(proj, urls, caption, alts, when,
-                              extra={"type": "carousel" if len(urls) > 1 else "image"})
+                              extra={"type": "carousel" if len(urls) > 1 else "image", "opts": day.get("opts")})
             w = plan(batch)                                   # re-read, then mark this day
             w["days"][d].update(status="scheduled", schedule_id=sid)
             save_plan(batch, w)

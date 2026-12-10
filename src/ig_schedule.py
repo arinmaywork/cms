@@ -224,9 +224,13 @@ def tick() -> None:
     if item.get("type") == "reel":
         from src.instagram_publisher import publish_reel
         res = publish_reel(item["video_url"], item["caption"], item.get("cover_url"),
-                           item.get("share_to_feed", True), music=item.get("music"))
+                           item.get("share_to_feed", True), music=item.get("music"), opts=item.get("opts"))
+    elif item.get("type") == "story":
+        from src.instagram_publisher import publish_story
+        res = publish_story(item["urls"][0] if item["urls"] else item.get("video_url", ""),
+                            bool(item.get("video_url")), opts=item.get("opts"))
     else:
-        res = publish_to_instagram(item["urls"], item["caption"], alt_texts=item["alts"])
+        res = publish_to_instagram(item["urls"], item["caption"], alt_texts=item["alts"], opts=item.get("opts"))
         if res.get("success"):
             from src.instagram_publisher import permalink
             res["permalink"] = permalink(res.get("post_id", ""))
@@ -237,7 +241,7 @@ def tick() -> None:
                 continue
             if res.get("success"):
                 i.update(status="done", post_id=res.get("post_id", ""), error="",
-                         permalink=res.get("permalink", ""),
+                         permalink=res.get("permalink", ""), note=res.get("note", ""),
                          published_at=_utc(datetime.now(timezone.utc)))
                 _inbox(i, state="published", post_id=i["post_id"], permalink=i["permalink"], error="")
             else:
