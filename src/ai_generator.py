@@ -133,7 +133,16 @@ def _history(platform: str) -> str:
     for e in entries:
         snippet = e["content"][:300].replace("\n", " ")
         lines.append(f"[{e['timestamp'][:10]}] {e['project']}: {snippet}…")
-    return "Style reference:\n\n" + "\n\n".join(lines)
+    out = "Style reference:\n\n" + "\n\n".join(lines)
+    if platform == "instagram":
+        try:
+            from src.ig_coach import ai_context
+            ctx = ai_context()
+            if ctx:
+                out += "\n\n" + ctx + "\nFollow these patterns (opening style, length, hashtags)."
+        except Exception:
+            pass
+    return out
 
 
 # ── Retryable error detection ─────────────────────────────────────────────────

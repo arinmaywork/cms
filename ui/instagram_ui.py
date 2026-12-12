@@ -847,6 +847,11 @@ def _reel_editor(project: Path, vids: list[Path], images: list[Path]):
                                             d["footer"].strip()] if x)
         tags = re.findall(r"#\w+", caption)
         st.caption(f"{len(caption):,}/2,200 characters · {len(set(t.lower() for t in tags))} hashtags (max 30)")
+        from ui.extras_ui import coach_box
+
+        def _apply_tags(t):
+            d["footer"] = t; st.session_state.pop("igw_footer", None); _save()
+        coach_box(d["title"], d["footer"], _apply_tags, "igrc")
         _save()
         problems = [m for lvl, m in chk if lvl == "error"] \
             + (["Caption is empty"] if not caption else []) \
@@ -1043,6 +1048,11 @@ def render_instagram_ui():
             _save()
             st.rerun()
     st.caption(f"{len(seen)} unique hashtag(s) · Instagram rejects posts with more than 30")
+    from ui.extras_ui import coach_box
+
+    def _apply_tags(t):
+        d["footer"] = t; st.session_state.pop("igw_footer", None); _save()
+    coach_box(d.get("title", ""), d.get("footer", ""), _apply_tags, "igc")
     problems = ([f"{len(tags)} hashtags — Instagram allows max 30"] if len(tags) > 30 else []) + ([f"{missing} image(s) not uploaded yet — click Upload images only (or Automate)"] if missing else []) \
         + (["Caption is empty"] if not caption else []) \
         + ([f"Caption too long ({len(caption):,}/{CHAR_LIMIT:,})"] if len(caption) > CHAR_LIMIT else []) \

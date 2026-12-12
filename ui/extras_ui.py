@@ -143,3 +143,21 @@ def story_box(project: Path, images: list[Path], key: str, opts: dict | None = N
                     st.error(f"Story scheduling failed: {e}")
         st.caption("Each photo becomes a 9:16 frame on its own blurred background. People tagged "
                    "above are mentioned. Link/poll stickers aren't possible via the API.")
+
+
+def coach_box(caption: str, hashtags: str, apply, key: str) -> None:
+    """💡 Tips from your own past posts + one-click better hashtag line. apply(new_hashtags)."""
+    from src import ig_coach
+    with st.expander("💡 Caption & hashtag coach (learned from your posts)"):
+        c = ig_coach.coach(caption, hashtags)
+        for t in c["tips"]:
+            st.markdown(f"- {t}")
+        if c.get("suggested") and c["suggested"] != hashtags.strip():
+            st.code(c["suggested"], language=None)
+            if st.button("Use these hashtags", key=f"{key}_coach_use"):
+                apply(c["suggested"]); st.rerun()
+        if c.get("top_tags"):
+            st.caption("Your tags by lift (" + c.get("metric", "") + f", {c.get('n')} posts): "
+                       + " · ".join(f"#{t} {l:.1f}× ({n})" for t, l, n in c["top_tags"]))
+        if c.get("openings"):
+            st.caption("Your best first lines: " + " | ".join(c["openings"][:5]))

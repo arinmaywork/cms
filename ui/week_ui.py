@@ -79,8 +79,34 @@ def render_week_planner():
                 for n in sel:
                     st.session_state.pop(k(f"sel_{n}"), None)
                 st.rerun()
+        d1, d2 = st.columns([2, 1])
+        if st.session_state.get(k("del_ask")):
+            d1.warning(f"Move {len(sel)} file(s) to this batch's trash?", icon="🗑")
+            if d2.button(f"Yes, delete {len(sel)}", key=k("del_yes"), width="stretch", disabled=not sel):
+                wk.trash(batch, sel)
+                for n in sel:
+                    st.session_state.pop(k(f"sel_{n}"), None)
+                st.session_state.pop(k("del_ask"), None)
+                st.rerun()
+        elif d2.button(f"🗑 Delete {len(sel)} selected", key=k("del"), width="stretch", disabled=not sel):
+            st.session_state[k("del_ask")] = True
+            st.rerun()
     else:
         st.caption("Everything in this batch is assigned.")
+    gone = wk.trashed(batch)
+    if gone:
+        with st.expander(f"🗑 Deleted files ({len(gone)}) — restore or empty"):
+            for f in gone:
+                t1, t2 = st.columns([4, 1])
+                t1.caption(f.name)
+                if t2.button("↩ Restore", key=k(f"rest_{f.name}"), width="stretch"):
+                    wk.restore(batch, f.name); st.rerun()
+            if st.button("Empty trash permanently", key=k("empty")):
+                st.session_state[k("empty_ask")] = True
+            if st.session_state.get(k("empty_ask")):
+                st.error(f"Permanently delete {len(gone)} file(s)? This can't be undone.")
+                if st.button("Yes, delete forever", key=k("empty_yes")):
+                    wk.empty_trash(batch); st.session_state.pop(k("empty_ask"), None); st.rerun()
 
     # ── Day cards ─────────────────────────────────────────────────────────────
     st.markdown("#### 🗓 Days")
@@ -162,6 +188,11 @@ def render_week_planner():
                 key = k(f"{field}_{d}")
                 st.session_state.setdefault(key, day.get(field, ""))
                 day[field] = st.text_area(lbl, key=key, height=hgt)
+            from ui.extras_ui import coach_box
+
+            def _apply_tags(t, d=d, day=day):
+                day["footer"] = t; st.session_state.pop(k(f"footer_{d}"), None); wk.save_plan(batch, w)
+            coach_box(day.get("caption", ""), day.get("footer", ""), _apply_tags, k(f"c_{d}"))
             if items:
                 probs = wk.problems(day)
                 cap = wk.caption_of(day)

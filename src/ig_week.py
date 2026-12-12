@@ -49,6 +49,29 @@ def save_plan(batch: Path, w: dict) -> None:
     save_draft(batch, data)
 
 
+def trash(batch: Path, names: list[str]) -> None:
+    """Move files to <batch>/.trash/ (restorable)."""
+    t = batch / ".trash"
+    t.mkdir(exist_ok=True)
+    for n in names:
+        if (batch / n).exists():
+            shutil.move(str(batch / n), t / n)
+
+
+def trashed(batch: Path) -> list[Path]:
+    t = batch / ".trash"
+    return sorted(t.iterdir()) if t.is_dir() else []
+
+
+def restore(batch: Path, name: str) -> None:
+    if (batch / ".trash" / name).exists():
+        shutil.move(str(batch / ".trash" / name), batch / name)
+
+
+def empty_trash(batch: Path) -> None:
+    shutil.rmtree(batch / ".trash", ignore_errors=True)
+
+
 def visible_days(w: dict) -> list[str]:
     """Slot keys in order: 'YYYY-MM-DD' (first post) and 'YYYY-MM-DD#2', '#3'… (extra posts)."""
     start = date.fromisoformat(w["start"])

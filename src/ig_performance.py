@@ -86,7 +86,7 @@ def refresh(n: int = 60) -> dict:
         inter = _num(m.get("total_interactions")) or float((m.get("like_count") or 0) + (m.get("comments_count") or 0))
         rows.append({
             "id": m["id"], "date": ts.strftime("%Y-%m-%d %H:%M"), "weekday": ts.strftime("%a"), "hour": ts.hour,
-            "format": _fmt(m), "hook": _hook(cap), "first_line": cap.split("\n")[0][:80],
+            "format": _fmt(m), "hook": _hook(cap), "first_line": cap.split("\n")[0][:80], "caption": cap,
             "hashtags": len(re.findall(r"#\w+", cap)), "mentions": len(re.findall(r"@[\w.]+", cap)),
             "views": _num(m.get("views")), "reach": reach, "likes": m.get("like_count"),
             "comments": m.get("comments_count"), "saves": _num(m.get("saved")), "shares": _num(m.get("shares")),
