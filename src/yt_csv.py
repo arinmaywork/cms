@@ -80,10 +80,11 @@ def to_utc(local: dt.datetime) -> str:
     return local.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def import_zip(src, name: str, dest_root: Path) -> Path:
-    """Unzip (path or bytes) into input_youtube/<zip name>/, flattening folders. Existing files are kept."""
+def import_zip(src, name: str, dest_root: Path, dest: Path | None = None) -> Path:
+    """Unzip (path or bytes) into `dest` (default input_youtube/<zip name>/), flattening folders.
+    Existing files are kept."""
     import io
-    dest = dest_root / Path(name).stem
+    dest = dest or dest_root / Path(name).stem
     dest.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(io.BytesIO(src) if isinstance(src, bytes) else src) as z:
         for info in z.infolist():

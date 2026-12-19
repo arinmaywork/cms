@@ -243,10 +243,12 @@ def _zip_import_box():
     zips = [z for z in list(root.glob("*.zip")) + list(root.glob("*/*.zip")) if not z.name.startswith(".")]
     for z in zips:
         c1, c2 = st.columns([3, 1])
-        c1.info(f"📦 **{z.name}** ({z.stat().st_size / 1_048_576:.0f} MB) — unzip into a project?", icon="📦")
+        target = z.parent if z.parent != root else root / z.stem
+        c1.info(f"**{z.name}** ({z.stat().st_size / 1_048_576:.0f} MB) — unzip into project "
+                f"**{target.name}**", icon="📦")
         if c2.button("Unzip", key=f"yt_unzip_{z.name}", width="stretch", type="primary"):
             with st.spinner("Unzipping…"):
-                dest = ytc.import_zip(z, z.name, root)
+                dest = ytc.import_zip(z, z.name, root, target)
                 done = z.parent / ".imported"
                 done.mkdir(exist_ok=True)
                 z.replace(done / z.name)
