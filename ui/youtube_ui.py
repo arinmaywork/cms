@@ -23,6 +23,7 @@ import src.progress as progress
 import src.youtube_auth as yta
 import src.youtube_batch as ytb
 import src.youtube_quota as ytq
+import src.yt_csv as ytc
 from src.ai_generator import extract_thumbnail_frame, generate_youtube_metadata
 from src.history_manager import save_entry
 from src.natsort import natkey
@@ -56,6 +57,20 @@ def _open(path: Path):
     st.session_state.yt_project = path
     st.session_state.yt_meta = _load_meta(path)
     _drop_widgets()
+    _csv_fill(path, overwrite=False)
+
+
+def _csv_fill(path: Path, overwrite: bool) -> dict | None:
+    """Pre-fill from youtube-upload.csv (empty titles only unless overwrite)."""
+    vids = find_videos(Path(path))
+    if not vids or not (Path(path) / ytc.CSV_NAME).exists():
+        return None
+    r = ytc.apply(st.session_state.yt_meta, vids, overwrite)
+    _save()
+    _drop_widgets()
+    st.session_state.yt_csv_report = r
+    st.session_state.yt_toast = f"Filled {r['filled']} of {len(vids)} videos from {ytc.CSV_NAME}"
+    return r
 
 
 def _close():
@@ -81,7 +96,9 @@ def _seed(key: str, value):
 
 def _run_automation(project: Path, videos: list[Path], notes: str, redo: bool) -> None:
     ns = "yt_ai"
-    todo = [v for v in videos if redo or not _load_meta(project).get(v.name, {}).get("ai")]
+    cur_meta = _load_meta(project)
+    todo = [v for v in videos if not cur_meta.get(v.name, {}).get("csv")
+            and (redo or not cur_meta.get(v.name, {}).get("ai"))]
     progress.start(ns, [f"🎬 {v.name}" for v in todo] or ["Nothing to do"])
     try:
         for i, v in enumerate(todo):
@@ -164,7 +181,8 @@ def _queue_panel():
         "Channel": it["meta"].get("account") or "default",
         "Status": _ICON.get(it["status"], it["status"]),
         "Link": it["url"] or None,
-        "Note": (it["error"] or "")[:90],
+        "Note": (it["error"] or (f"📅 scheduled for {_local(it['meta']['publish_at'])}"
+                                  if it["meta"].get("publish_at") and it["status"] == "done" else ""))[:90],
     } for it in shown])
     ev = st.dataframe(df, hide_index=True, width="stretch", height=min(420, 38 + 35 * len(df)),
                       column_config={"Link": st.column_config.LinkColumn(display_text="open ↗")},
@@ -191,7 +209,49 @@ def _queue_panel():
     if picked and b4.button(f"✕ Remove {len(picked)} selected", key="yt_q_rm", width="stretch"):
         ytb.remove_items(picked)
         st.rerun()
+    overdue = [it for it in items if it["status"] == "done" and it["meta"].get("publish_at")
+               and it["meta"]["publish_at"] < _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")]
+    if overdue:
+        if st.button(f"🔎 Check {len(overdue)} scheduled video(s) actually went public", key="yt_q_pub"):
+            try:
+                st.session_state.yt_still_private = [Path(i["meta"]["path"]).name for i in ytc.still_private(overdue)]
+            except Exception as e:
+                st.session_state.yt_still_private = None
+                st.error(f"Check failed: {e}")
+        sp = st.session_state.get("yt_still_private")
+        if sp:
+            st.error(f"⚠️ {len(sp)} video(s) are still PRIVATE after their publish time: {', '.join(sp)}. "
+                     "Your Google Cloud project probably hasn't passed YouTube's API audit — publish them "
+                     "manually in YouTube Studio, and apply for the audit.", icon="🔒")
+        elif sp == []:
+            st.success("All scheduled videos are public ✓")
     st.divider()
+
+
+def _local(iso: str) -> str:
+    try:
+        return _dt.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(
+            tzinfo=_dt.timezone.utc).astimezone().strftime("%a %d %b %H:%M")
+    except Exception:
+        return iso
+
+
+def _zip_import_box():
+    """Unzip bulk Shorts zips that were uploaded (⬆️ Upload files) into input_youtube/."""
+    from src.projects import INPUT_DIRS
+    root = INPUT_DIRS["youtube"]
+    zips = [z for z in list(root.glob("*.zip")) + list(root.glob("*/*.zip")) if not z.name.startswith(".")]
+    for z in zips:
+        c1, c2 = st.columns([3, 1])
+        c1.info(f"📦 **{z.name}** ({z.stat().st_size / 1_048_576:.0f} MB) — unzip into a project?", icon="📦")
+        if c2.button("Unzip", key=f"yt_unzip_{z.name}", width="stretch", type="primary"):
+            with st.spinner("Unzipping…"):
+                dest = ytc.import_zip(z, z.name, root)
+                done = z.parent / ".imported"
+                done.mkdir(exist_ok=True)
+                z.replace(done / z.name)
+            st.session_state.yt_toast = f"📦 Unzipped into {dest.name}"
+            st.rerun()
 
 
 # ── Page ──────────────────────────────────────────────────────────────────────
@@ -221,6 +281,7 @@ def render_youtube_ui():
 
     project = st.session_state.yt_project
     if not project or not Path(project).exists():
+        _zip_import_box()
         picked = render_project_picker("youtube")
         if picked:
             _open(picked)
@@ -228,9 +289,9 @@ def render_youtube_ui():
         return
 
     project = Path(project)
-    videos = find_videos(project)
-    thumbs = find_thumbnails(project)
     meta = st.session_state.yt_meta
+    videos = ytc.ordered(find_videos(project), meta)
+    thumbs = find_thumbnails(project)
     h1, h2 = st.columns([5, 1])
     h1.subheader(f"▶️ {project.name} — {len(videos)} video(s)")
     if h2.button("← Projects", key="yt_back", width="stretch"):
@@ -240,14 +301,31 @@ def render_youtube_ui():
         st.error("No video files in this folder.")
         return
 
+    if (project / ytc.CSV_NAME).exists():
+        with st.container(border=True):
+            n_csv = sum(1 for v in videos if meta.get(v.name, {}).get("csv"))
+            c1, c2 = st.columns([3, 1])
+            c1.markdown(f"📄 **{ytc.CSV_NAME}** · {n_csv}/{len(videos)} videos filled from it "
+                        "(AI skipped for those)")
+            if c2.button("↻ Overwrite from CSV", key="yt_csv_over", width="stretch",
+                         help="Replace title/description/tags of every matching video with the CSV"):
+                _csv_fill(project, overwrite=True)
+                st.rerun()
+            rep = st.session_state.get("yt_csv_report") or ytc.apply(__import__("copy").deepcopy(meta), videos, False)
+            if rep["unmatched_rows"]:
+                st.warning("CSV rows with no video here: " + ", ".join(rep["unmatched_rows"]))
+            if rep["videos_without_row"]:
+                st.warning("Videos with no CSV row: " + ", ".join(rep["videos_without_row"]))
+
     # ── AI + quick fill ───────────────────────────────────────────────────────
-    n_ai = sum(1 for v in videos if meta.get(v.name, {}).get("ai"))
+    n_ai = sum(1 for v in videos if meta.get(v.name, {}).get("ai") or meta.get(v.name, {}).get("csv"))
     with st.container(border=True):
         notes = st.text_input("🗒️ AI context", key="yt_notes",
                               placeholder="e.g. university course on integrated photonics")
         redo = st.checkbox("Regenerate videos that already have AI text", key="yt_redo")
-        todo = len(videos) if redo else len(videos) - n_ai
-        st.caption(f"{n_ai}/{len(videos)} videos have AI text. Automate will make ≈{todo} "
+        n_csv_only = sum(1 for v in videos if meta.get(v.name, {}).get("csv"))
+        todo = (len(videos) - n_csv_only) if redo else len(videos) - n_ai
+        st.caption(f"{n_ai}/{len(videos)} videos have AI or CSV text. Automate will make ≈{todo} "
                    f"Gemini call(s), roughly {max(1, todo * 10 // 60)} min. The free tier may "
                    "throttle on large sets; those videos keep filename titles.")
         a1, a2 = st.columns(2)
@@ -288,12 +366,33 @@ def render_youtube_ui():
     notify = s3.checkbox("Notify subscribers", value=True, key="yt_notify")
 
     publish_at = None
+    per_video: dict[str, _dt.datetime] = {}
+    sched_note = ""
     if st.checkbox("📅 Schedule publish time", key="yt_sched"):
-        d1, d2 = st.columns(2)
-        day = d1.date_input("Date", _dt.date.today() + _dt.timedelta(days=1), key="yt_sd")
-        tm = d2.time_input("Time (your local time)", _dt.time(18, 0), key="yt_st")
-        local = _dt.datetime.combine(day, tm).astimezone()
-        publish_at = local.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        mode = st.radio("Mode", ["Same time for all", "One per day"], horizontal=True, key="yt_smode")
+        if mode == "Same time for all":
+            d1, d2 = st.columns(2)
+            day = d1.date_input("Date", _dt.date.today() + _dt.timedelta(days=1), key="yt_sd")
+            tm = d2.time_input("Time (your local time)", _dt.time(18, 0), key="yt_st")
+            local = _dt.datetime.combine(day, tm).astimezone()
+            publish_at = local.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            sched_note = f"scheduled {local:%d %b %H:%M}"
+        else:
+            d1, d2, d3 = st.columns(3)
+            day = d1.date_input("Start date", _dt.date.today() + _dt.timedelta(days=1), key="yt_od")
+            tm = d2.time_input("Time (your local time)", _dt.time(18, 30), key="yt_ot", step=900)
+            per = d3.number_input("Posts per day", 1, 6, 1, key="yt_opd",
+                                  help="Extra posts on the same day go 3 h apart")
+            wd = st.multiselect("Allowed weekdays", ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                                ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"], key="yt_owd")
+            days_ok = {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].index(x) for x in wd}
+            whens = ytc.one_per_day(len(videos), day, tm, int(per), days_ok)
+            per_video = {v.name: w for v, w in zip(videos, whens)}
+            if whens:
+                sched_note = (f"scheduled {whens[0]:%d %b} → {whens[-1]:%d %b}, "
+                              + ("one per day" if per == 1 else f"{per} per day") + f" at {tm:%H:%M}")
+        if privacy != "private":
+            st.caption("Scheduled videos upload as **private** and YouTube makes them public at the time.")
 
     p1, p2, p3 = st.columns([2, 2, 1])
     playlist_id = ""
@@ -326,7 +425,9 @@ def render_youtube_ui():
     for gi in range(start, min(start + PAGE_SIZE, len(videos))):
         v = videos[gi]
         m = meta.setdefault(v.name, {})
-        badge = " · 🤖" if m.get("ai") else ""
+        badge = " · 📄" if m.get("csv") else " · 🤖" if m.get("ai") else ""
+        if v.name in per_video:
+            badge += f" · 📅 {per_video[v.name]:%a %d %b %H:%M}"
         with st.expander(f"{gi + 1}. {v.name} ({v.stat().st_size / 1_048_576:.0f} MB){badge}",
                          expanded=len(videos) == 1):
             if len(videos) <= 6:
@@ -361,8 +462,9 @@ def render_youtube_ui():
             "path": v, "title": title or v.stem.replace("_", " "),
             "description": m.get("description", ""),
             "tags": [t.strip() for t in (m.get("tags_str") or "").split(",") if t.strip()],
-            "category_id": CATEGORIES[category], "privacy": privacy, "made_for_kids": kids,
-            "publish_at": publish_at, "playlist_id": playlist_id,
+            "category_id": CATEGORIES[category], "privacy": privacy, "made_for_kids": False if m.get("csv") else kids,
+            "publish_at": ytc.to_utc(per_video[v.name]) if v.name in per_video else publish_at,
+            "playlist_id": playlist_id,
             "new_playlist_title": "" if playlist_id else new_pl.strip(),
             "thumbnail": str(project / th) if th != AUTO_THUMB and (project / th).exists() else None,
             "notify_subscribers": notify, "account": account,
@@ -371,7 +473,8 @@ def render_youtube_ui():
     n_pl = len(items) if (playlist_id or new_pl.strip()) else 0
     cost = ytq.estimate_cost(len(items), n_th, n_pl, 1 if new_pl.strip() and not playlist_id else 0)
     u = ytq.usage()
-    st.caption(f"Plan: {len(items)} video(s) · {privacy}{' · scheduled' if publish_at else ''}"
+    sched_privacy = "private" if (publish_at or per_video) else privacy
+    st.caption(f"Plan: {len(items)} video(s) · {sched_privacy}{' · ' + sched_note if sched_note else ''}"
                f"{' · playlist' if n_pl else ''} · ≈{cost:,} quota units "
                f"({u['units_remaining']:,} left today — the queue spreads the rest over "
                "following days automatically)"

@@ -38,7 +38,7 @@ def _lock_for(p: Path) -> threading.Lock:
 def _allowed(platform: str) -> set[str]:
     exts = set(PLATFORM_EXTS[platform])
     if platform == "youtube":
-        exts |= {".jpg", ".jpeg", ".png"}      # thumbnails
+        exts |= {".jpg", ".jpeg", ".png", ".zip", ".csv"}   # thumbnails, bulk zip, metadata CSV
     if platform == "instagram":
         exts |= {".mp4", ".mov", ".m4v"}       # reels
     return exts

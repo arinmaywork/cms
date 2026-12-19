@@ -77,6 +77,30 @@ def read() -> dict[str, Any]:
 
 # ── Queue operations (called from UI) ─────────────────────────────────────────
 
+UPLOADED_LOG = Path(__file__).resolve().parent.parent / "history" / "yt_uploaded.json"
+
+
+def fingerprint(path) -> str:
+    """filename + size — survives the folder being moved to published/ or re-imported."""
+    p = Path(path)
+    try:
+        return f"{p.name}:{p.stat().st_size}"
+    except OSError:
+        return p.name
+
+
+def uploaded_log() -> dict:
+    from src.fsutil import load_json
+    return load_json(UPLOADED_LOG, {})
+
+
+def _log_uploaded(fp: str, url: str) -> None:
+    from src.fsutil import atomic_write_json
+    log = uploaded_log()
+    log[fp] = {"url": url, "ts": time.time()}
+    atomic_write_json(UPLOADED_LOG, log)
+
+
 def enqueue(items: list[dict[str, Any]]) -> int:
     """Add publish items (same meta dicts publish_to_youtube takes).
     De-dupes against EVERY existing item — including done — so re-queuing a
@@ -85,14 +109,16 @@ def enqueue(items: list[dict[str, Any]]) -> int:
     with _lock:
         data = _load()
         existing_paths = {it["meta"].get("path") for it in data["items"]}
+        existing_fps = {it["meta"].get("fp") for it in data["items"]} | set(uploaded_log())
         added = 0
         for meta in items:
             meta = dict(meta)
             meta["path"] = str(meta["path"])
             if meta.get("thumbnail"):
                 meta["thumbnail"] = str(meta["thumbnail"])
-            if meta["path"] in existing_paths:
-                continue        # don't double-queue the same file
+            meta["fp"] = fingerprint(meta["path"])
+            if meta["path"] in existing_paths or meta["fp"] in existing_fps:
+                continue        # don't double-queue / re-upload the same file
             data["items"].append({
                 "id":       uuid.uuid4().hex[:8],
                 "meta":     meta,
@@ -349,6 +375,10 @@ def _worker_loop() -> None:
                         if it["id"] == rid:
                             it["status"], it["url"] = "done", found
                 _mark(_recovered)
+                try:
+                    _log_uploaded(nxt["meta"].get("fp") or fingerprint(nxt["meta"]["path"]), found)
+                except Exception:
+                    pass
                 print(f"  [yt:batch] recovered already-uploaded item → {found}")
                 _maybe_archive(Path(nxt["meta"]["path"]).parent)
                 continue
@@ -398,6 +428,10 @@ def _worker_loop() -> None:
                     if it["id"] == item_id:
                         it["status"], it["url"] = "done", url
             _mark(_set_done)
+            try:
+                _log_uploaded(nxt["meta"].get("fp") or fingerprint(meta["path"]), url)
+            except Exception as e:
+                print(f"  [yt:batch] upload log write failed: {e}")
             consecutive_failures = 0
             _maybe_archive(Path(meta["path"]).parent)
             print(f"  [yt:batch] done: {meta['path']} → {url}")
